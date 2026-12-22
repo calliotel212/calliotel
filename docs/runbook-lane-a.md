@@ -5,16 +5,25 @@ Production host: DigitalOcean droplet **165.227.167.89** (`calliotel.ai`, `app.c
 ## Quick verify
 
 ```bash
-export PUB_KEY='<platform-publisher-api-key>'   # same value as voice PUBLISHER_API_KEY
+# Same value as voice PUBLISHER_API_KEY — any one of:
+#   PUB_KEY=pub_… bash scripts/verify-lane-a.sh
+#   bash scripts/verify-lane-a.sh pub_…
+#   PUB_KEY_FILE=~/.lane-a-pub-key bash scripts/verify-lane-a.sh
 
 # On your laptop (HTTPS + ads match + local Caddy snippet test):
-bash scripts/verify-lane-a.sh
+PUB_KEY=pub_… bash scripts/verify-lane-a.sh
 
-# On the droplet (all checks including ufw, sshd, ss, caddy validate, log grep):
+# On the droplet (host hygiene uses sudo inside the script; pass key without relying on sudo env):
 export LANE_A_ON_SERVER=1
 export CADDY_CONFIG=/etc/caddy/Caddyfile
 export DASHBOARD_DIR=/opt/calliotel/calliotel-dashboard
-bash scripts/verify-lane-a.sh
+bash scripts/verify-lane-a.sh pub_…
+
+# Or export vars first — plain `sudo bash …` drops your environment; use -E to preserve it:
+export PUB_KEY=pub_…
+export LANE_A_ON_SERVER=1
+sudo -E bash scripts/verify-lane-a.sh
+# Alternative: sudo PUB_KEY=pub_… LANE_A_ON_SERVER=1 bash scripts/verify-lane-a.sh
 ```
 
 Caddy routing (checked-in snippet): `scripts/caddy-lane-a-example.caddy` — validated by `scripts/test-caddy-routing.sh`.

@@ -1,7 +1,17 @@
 #!/usr/bin/env bash
 # Lane A production read-only verification (checks 1–5).
-# Requires: PUB_KEY (publisher API key for ads match).
-# Optional: LANE_A_ON_SERVER=1 to run SSH-only host hygiene checks (ufw, sshd, ss).
+# Publisher API key (first match wins):
+#   1) first positional argument
+#   2) env PUB_KEY
+#   3) env PUB_KEY_FILE — read first line, trim whitespace
+#
+# Examples:
+#   PUB_KEY=pub_… bash scripts/verify-lane-a.sh
+#   bash scripts/verify-lane-a.sh pub_…
+#   sudo -E bash scripts/verify-lane-a.sh          # keep PUB_KEY / LANE_A_ON_SERVER from caller env
+#   sudo PUB_KEY=pub_… bash scripts/verify-lane-a.sh
+#
+# Optional: LANE_A_ON_SERVER=1 for host hygiene (ufw, sshd, ss).
 # Optional: CADDY_CONFIG (/etc/caddy/Caddyfile), DASHBOARD_DIR (/opt/calliotel/calliotel-dashboard).
 set -euo pipefail
 
@@ -14,7 +24,32 @@ ok() { echo -e "${GREEN}OK${NC}: $*"; }
 warn() { echo -e "${YELLOW}WARN${NC}: $*"; }
 fail() { echo -e "${RED}FAIL${NC}: $*" >&2; exit 1; }
 
-: "${PUB_KEY:?Set PUB_KEY to the platform publisher API key (X-Publisher-Api-Key)}"
+resolve_pub_key() {
+  if [[ $# -ge 1 && -n "${1:-}" ]]; then
+    printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+    return 0
+  fi
+  if [[ -n "${PUB_KEY:-}" ]]; then
+    printf '%s' "$PUB_KEY" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+    return 0
+  fi
+  if [[ -n "${PUB_KEY_FILE:-}" ]]; then
+    if [[ ! -r "$PUB_KEY_FILE" ]]; then
+      fail "PUB_KEY_FILE not readable: $PUB_KEY_FILE"
+    fi
+    local line
+    line="$(head -n 1 "$PUB_KEY_FILE" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [[ -z "$line" ]]; then
+      fail "PUB_KEY_FILE is empty: $PUB_KEY_FILE"
+    fi
+    printf '%s' "$line"
+    return 0
+  fi
+  fail "Set PUB_KEY, pass key as first argument, or set PUB_KEY_FILE (platform publisher X-Publisher-Api-Key)"
+}
+
+PUB_KEY="$(resolve_pub_key "${1:-}")"
+export PUB_KEY
 
 LANE_A_ON_SERVER="${LANE_A_ON_SERVER:-0}"
 CADDY_CONFIG="${CADDY_CONFIG:-/etc/caddy/Caddyfile}"
