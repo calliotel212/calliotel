@@ -18,7 +18,10 @@ calliotel.ai, www.calliotel.ai {
     @www host www.calliotel.ai
     redir @www https://calliotel.ai{uri} permanent
 
-    handle_path /api/* {
+    handle /api/* {
+        reverse_proxy localhost:8000
+    }
+    handle /r/* {
         reverse_proxy localhost:8000
     }
     handle /advertise* {
@@ -34,6 +37,7 @@ calliotel.ai, www.calliotel.ai {
 
 app.calliotel.ai {
     reverse_proxy /api/* localhost:8000
+    reverse_proxy /r/* localhost:8000
     reverse_proxy localhost:3000
 }
 ```

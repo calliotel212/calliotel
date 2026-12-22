@@ -61,6 +61,11 @@ async def process_click_redirect(
     seen_before, redis_up = await redis_core.fraud_key_exists(fraud_hash)
 
     if redis_up and seen_before:
+        logger.warning(
+            "dedupe_hit=true campaign_id=%s fraud_hash=%s",
+            campaign_id,
+            fraud_hash[:12],
+        )
         db.add(AdEvent(campaign_id=campaign.id, event_type=INVALID_FRAUD))
         db.commit()
         return ClickProcessResult(
