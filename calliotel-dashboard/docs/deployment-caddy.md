@@ -18,6 +18,7 @@ See also `calliotel-landing/docs/deployment-caddy.md` for apex routing (`/advert
 ```caddy
 app.calliotel.ai {
     reverse_proxy /api/* localhost:8000
+    reverse_proxy /r/* localhost:8000
     reverse_proxy localhost:3000
 }
 ```

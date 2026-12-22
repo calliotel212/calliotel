@@ -34,7 +34,9 @@ Caddy routing (checked-in snippet): `scripts/caddy-lane-a-example.caddy` — val
 | `/advertise*`, `/advertiser*` | 3000 (dashboard Next.js) |
 | everything else | 3001 (marketing landing) |
 
-`app.calliotel.ai`: `/api/*` → 8000, else → 3000.
+`app.calliotel.ai`: `/api/*` and `/r/*` → 8000, else → 3000. Apex uses `handle /api/*` (not `handle_path`) so `/api/v1/...` reaches FastAPI intact.
+
+Checks **4–5** record a live impression and click events (not a dry run). Override match query with `LANE_A_MATCH_QUERY` if `vehicle beirut` has no active campaign.
 
 ## `API_PUBLIC_URL` vs `NEXT_PUBLIC_*` (click URLs)
 
@@ -59,7 +61,7 @@ After changing `API_PUBLIC_URL` to a new host, run verify check 4 and confirm `c
 
 Duplicate clicks within 24h per `ip|user_agent|campaign_id` are stored in Redis; the second hit records `invalid_fraud` and **does not debit** the wallet.
 
-The API logs a grep-friendly line:
+The API logs a grep-friendly **WARNING** line (visible under default uvicorn logging):
 
 ```text
 dedupe_hit=true campaign_id=... fraud_hash=...
@@ -71,10 +73,11 @@ Verify without a funded campaign debit: run check 5 in `scripts/verify-lane-a.sh
 
 ## Secret / key rotation ordering
 
-1. Capture rollback snapshot before API env changes:
+1. Back up `.env` before API env changes (avoid `docker compose config` — it expands secrets into plaintext):
    ```bash
    cd /opt/calliotel/calliotel-dashboard
-   docker compose config > ~/lane-a-compose-config-$(date -u +%Y%m%dT%H%M%SZ).yml
+   cp -a .env ~/.lane-a-env-backup-$(date -u +%Y%m%dT%H%M%SZ)
+   chmod 600 ~/.lane-a-env-backup-*
    ```
 2. Rotate **publisher API key** in one window:
    - Run `python backend/scripts/seed_platform_publisher.py` (or rotate via admin) and note the new raw key.
@@ -83,7 +86,7 @@ Verify without a funded campaign debit: run check 5 in `scripts/verify-lane-a.sh
 3. Rotate Postgres password, `REDIS_URL`, Resend, etc. as needed; recreate affected containers.
 4. Rotate **`JWT_SECRET` last** — invalidates existing user JWTs and click tokens; schedule a quiet window.
 
-Rollback: restore saved `docker compose config` reference, revert `.env`, `docker compose up -d` per service; re-run `scripts/verify-lane-a.sh`.
+Rollback: restore backed-up `.env`, `docker compose up -d` per service; re-run `scripts/verify-lane-a.sh`.
 
 ## Rollback checklist
 

@@ -61,7 +61,7 @@ async def process_click_redirect(
     seen_before, redis_up = await redis_core.fraud_key_exists(fraud_hash)
 
     if redis_up and seen_before:
-        logger.info(
+        logger.warning(
             "dedupe_hit=true campaign_id=%s fraud_hash=%s",
             campaign_id,
             fraud_hash[:12],

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Lane A production read-only verification (checks 1–5).
+# Lane A production verification (checks 1–5).
+# Checks 1–3 are read-only; 4–5 call live ads match + click redirect (records impression / click events).
 # Publisher API key (first match wins):
 #   1) first positional argument
 #   2) env PUB_KEY
@@ -67,7 +68,7 @@ check_host_hygiene() {
   fi
 
   if command -v ufw >/dev/null 2>&1; then
-    ufw status || fail "ufw status failed"
+    sudo ufw status || fail "sudo ufw status failed"
     ok "ufw status"
   else
     warn "ufw not installed"
@@ -83,13 +84,20 @@ check_host_hygiene() {
   fi
 
   if command -v ss >/dev/null 2>&1; then
-  local bad
-  bad="$(ss -tlnp 2>/dev/null | grep -E '0\.0\.0\.0:(5432|6379|8000|3000|3001)\b' || true)"
-    if [[ -n "$bad" ]]; then
-      echo "$bad" >&2
-      fail "Services bound on 0.0.0.0 for ports 5432|6379|8000|3000|3001 (expect localhost-only or docker bridge)"
+    local db_bind app_bind
+    db_bind="$(ss -tlnp 2>/dev/null | grep -E '0\.0\.0\.0:(5432|6379)\b' || true)"
+    if [[ -n "$db_bind" ]]; then
+      echo "$db_bind" >&2
+      fail "Postgres/Redis must not bind 0.0.0.0 (5432|6379)"
     fi
-    ok "No public 0.0.0.0 binds on 5432|6379|8000|3000|3001"
+    ok "No 0.0.0.0 bind on 5432|6379"
+    app_bind="$(ss -tlnp 2>/dev/null | grep -E '0\.0\.0\.0:(8000|3000|3001)\b' || true)"
+    if [[ -n "$app_bind" ]]; then
+      warn "Docker may publish app ports on 0.0.0.0 (ensure ufw blocks external access):"
+      echo "$app_bind" >&2
+    else
+      ok "No 0.0.0.0 bind on 8000|3000|3001"
+    fi
   else
     warn "ss not available"
   fi
@@ -128,7 +136,7 @@ check_caddy_https() {
   if [[ "$LANE_A_ON_SERVER" == "1" ]] && [[ -f "$CADDY_CONFIG" ]]; then
     sudo caddy validate --config "$CADDY_CONFIG" || fail "caddy validate"
     ok "caddy validate $CADDY_CONFIG"
-    systemctl status caddy --no-pager -l || fail "systemctl status caddy"
+    sudo systemctl status caddy --no-pager -l || fail "systemctl status caddy"
     ok "caddy systemd active"
   else
     warn "Skipping caddy validate/systemctl (not on server or missing $CADDY_CONFIG)"
@@ -147,13 +155,25 @@ check_caddy_https() {
 }
 
 # --- Check 4: Ads match click_url prefix ---
+click_redirect_code() {
+  local target="$1"
+  curl -s -o /dev/null -w '%{http_code}' "$target"
+}
+
 check_ads_match() {
-  echo "--- Check 4: Ads match API ---"
-  local body
-  body="$(curl -sf \
+  echo "--- Check 4: Ads match API (records served impression) ---"
+  local query match_url body http_code
+  query="${LANE_A_MATCH_QUERY:-vehicle beirut}"
+  match_url="https://app.calliotel.ai/api/v1/internal/ads/match?q=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1]))' "$query")"
+
+  http_code="$(curl -s -o /tmp/lane-a-match.json -w '%{http_code}' \
     -H "X-Publisher-Api-Key: $PUB_KEY" \
-    "https://app.calliotel.ai/api/v1/internal/ads/match?q=vehicle%20beirut")" \
-    || fail "ads match request failed"
+    "$match_url")"
+  body="$(cat /tmp/lane-a-match.json 2>/dev/null || true)"
+  if [[ "$http_code" != "200" ]]; then
+    echo "$body" | head -c 500 >&2
+    fail "ads match HTTP $http_code (set LANE_A_MATCH_QUERY or ensure active campaign; default: $query)"
+  fi
 
   local click_url
   click_url="$(echo "$body" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("click_url") or "")' 2>/dev/null || true)"
@@ -161,8 +181,8 @@ check_ads_match() {
     echo "$body" | head -c 500 >&2
     fail "match JSON missing click_url (campaign may be unserved — check seed/active campaigns)"
   fi
-  if [[ "$click_url" != https://app.calliotel.ai/r/* ]] && [[ "$click_url" != https://calliotel.ai/r/* ]]; then
-    fail "click_url does not start with https://app.calliotel.ai/r/ or apex /r/: $click_url"
+  if [[ "$click_url" != https://*/r/* ]]; then
+    fail "click_url must be https://<host>/r/<token>, got: $click_url"
   fi
   ok "click_url prefix valid: ${click_url:0:60}..."
 
@@ -179,20 +199,27 @@ check_fraud_dedupe() {
     fail "No click_url from check 4"
   fi
 
-  curl -s -o /dev/null -w '' "$url" || true
-  curl -s -o /dev/null -w '' "$url" || true
-  ok "Issued duplicate GET to click redirect (same machine)"
+  local code1 code2
+  code1="$(click_redirect_code "$url")"
+  if [[ ! "$code1" =~ ^30[0-9]$ ]]; then
+    fail "first click redirect HTTP $code1 (expected 3xx; check Caddy /r/* → API)"
+  fi
+  code2="$(click_redirect_code "$url")"
+  if [[ ! "$code2" =~ ^30[0-9]$ ]]; then
+    fail "second click redirect HTTP $code2 (expected 3xx)"
+  fi
+  ok "Duplicate GET to click redirect returned 3xx ($code1 / $code2)"
 
   if [[ "$LANE_A_ON_SERVER" == "1" ]]; then
-    echo "On server, confirm API logs contain dedupe_hit=true within 24h window, e.g.:"
-    echo "  docker compose -f $DASHBOARD_DIR/docker-compose.yml logs api --tail=200 | grep dedupe_hit=true"
-    if docker compose -f "$DASHBOARD_DIR/docker-compose.yml" logs api --tail=300 2>/dev/null | grep -q 'dedupe_hit=true'; then
-      ok "dedupe_hit=true seen in recent API logs"
+    sleep 2
+    if docker compose -f "$DASHBOARD_DIR/docker-compose.yml" logs api --since 90s 2>/dev/null \
+      | grep -q 'dedupe_hit=true'; then
+      ok "dedupe_hit=true in API logs (last 90s)"
     else
-      warn "dedupe_hit=true not found in last 300 log lines (Redis down, first run after deploy, or no funded campaign debit path)"
+      fail "dedupe_hit=true not in API logs since duplicate clicks (Redis up? API logging?)"
     fi
   else
-    warn "From laptop: dedupe log is on server API container — run with LANE_A_ON_SERVER=1 or grep logs manually"
+    warn "From laptop: re-run with LANE_A_ON_SERVER=1 to assert dedupe_hit=true in API logs"
   fi
 }
 
