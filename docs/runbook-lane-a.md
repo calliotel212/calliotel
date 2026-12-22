@@ -1,0 +1,90 @@
+# Lane A production runbook
+
+Production host: DigitalOcean droplet **165.227.167.89** (`calliotel.ai`, `app.calliotel.ai`).
+
+## Quick verify
+
+```bash
+export PUB_KEY='<platform-publisher-api-key>'   # same value as voice PUBLISHER_API_KEY
+
+# On your laptop (HTTPS + ads match + local Caddy snippet test):
+bash scripts/verify-lane-a.sh
+
+# On the droplet (all checks including ufw, sshd, ss, caddy validate, log grep):
+export LANE_A_ON_SERVER=1
+export CADDY_CONFIG=/etc/caddy/Caddyfile
+export DASHBOARD_DIR=/opt/calliotel/calliotel-dashboard
+bash scripts/verify-lane-a.sh
+```
+
+Caddy routing (checked-in snippet): `scripts/caddy-lane-a-example.caddy` — validated by `scripts/test-caddy-routing.sh`.
+
+| Path (apex `calliotel.ai`) | Backend port |
+|----------------------------|--------------|
+| `/api/*` | 8000 (API) |
+| `/advertise*`, `/advertiser*` | 3000 (dashboard Next.js) |
+| everything else | 3001 (marketing landing) |
+
+`app.calliotel.ai`: `/api/*` → 8000, else → 3000.
+
+## `API_PUBLIC_URL` vs `NEXT_PUBLIC_*` (click URLs)
+
+**Finding (code):** Sponsored `click_url` values are built only on the **API** using `settings.api_public_url` (`API_PUBLIC_URL` in `.env`), not any `NEXT_PUBLIC_*` variable.
+
+```41:44:calliotel-dashboard/backend/app/services/click_token_service.py
+def build_click_url(*, campaign_id: str, publisher_id: str | None = None) -> str:
+    tok = create_click_token(campaign_id=campaign_id, publisher_id=publisher_id)
+    base = settings.api_public_url.rstrip("/")
+    return f"{base}/r/{tok}"
+```
+
+| Variable | Consumed by | Affects `click_url`? | Redeploy |
+|----------|-------------|----------------------|----------|
+| `API_PUBLIC_URL` | API container (`Settings.api_public_url`) | **Yes** | Recreate/restart **api** service only |
+| `NEXT_PUBLIC_API_URL` | Next.js browser client + build arg for **web** | No (browser → `/api` calls) | Rebuild **web** image if changed |
+| `FRONTEND_URL` | API (emails, redirects) | No | API recreate |
+
+After changing `API_PUBLIC_URL` to a new host, run verify check 4 and confirm `click_url` starts with `https://<host>/r/`.
+
+## Fraud dedupe (ops)
+
+Duplicate clicks within 24h per `ip|user_agent|campaign_id` are stored in Redis; the second hit records `invalid_fraud` and **does not debit** the wallet.
+
+The API logs a grep-friendly line:
+
+```text
+dedupe_hit=true campaign_id=... fraud_hash=...
+```
+
+Handler: `GET /r/{token}` → `app.services.click_tracking_service.process_click_redirect`.
+
+Verify without a funded campaign debit: run check 5 in `scripts/verify-lane-a.sh` and grep API logs.
+
+## Secret / key rotation ordering
+
+1. Capture rollback snapshot before API env changes:
+   ```bash
+   cd /opt/calliotel/calliotel-dashboard
+   docker compose config > ~/lane-a-compose-config-$(date -u +%Y%m%dT%H%M%SZ).yml
+   ```
+2. Rotate **publisher API key** in one window:
+   - Run `python backend/scripts/seed_platform_publisher.py` (or rotate via admin) and note the new raw key.
+   - Set the **same** value as `PUBLISHER_API_KEY` in `voice-ai-platform/.env` and restart the voice worker.
+   - Update `PUB_KEY` used by verify scripts.
+3. Rotate Postgres password, `REDIS_URL`, Resend, etc. as needed; recreate affected containers.
+4. Rotate **`JWT_SECRET` last** — invalidates existing user JWTs and click tokens; schedule a quiet window.
+
+Rollback: restore saved `docker compose config` reference, revert `.env`, `docker compose up -d` per service; re-run `scripts/verify-lane-a.sh`.
+
+## Rollback checklist
+
+- [ ] Restore previous `.env` from backup
+- [ ] `docker compose up -d --no-build` (or prior images if tagged)
+- [ ] `sudo systemctl reload caddy`
+- [ ] `bash scripts/verify-lane-a.sh` with `LANE_A_ON_SERVER=1`
+
+## References
+
+- `calliotel-landing/docs/deployment-caddy.md` — apex Caddy block
+- `calliotel-dashboard/docs/deployment-caddy.md` — `app.calliotel.ai` block
+- `calliotel-dashboard/backend/scripts/seed_platform_publisher.py` — platform publisher key
