@@ -212,8 +212,9 @@ check_fraud_dedupe() {
 
   if [[ "$LANE_A_ON_SERVER" == "1" ]]; then
     sleep 2
-    if docker compose -f "$DASHBOARD_DIR/docker-compose.yml" logs api --since 90s 2>/dev/null \
-      | grep -q 'dedupe_hit=true'; then
+    local recent_logs
+    recent_logs="$(docker compose -f "$DASHBOARD_DIR/docker-compose.yml" logs api --since 90s 2>/dev/null || true)"
+    if echo "$recent_logs" | grep -q 'dedupe_hit=true'; then
       ok "dedupe_hit=true in API logs (last 90s)"
     else
       fail "dedupe_hit=true not in API logs since duplicate clicks (Redis up? API logging?)"
