@@ -11,12 +11,19 @@ import logging
 import os
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
 STATE_ID = "telegram_activity_watch"
 DEFAULT_POLL_SECS = 12
 MAX_BATCH = 80
+_INVALID_DB_CHARS = set('/\\. "$*<>:|?\0')
+_ENV_FILES = (
+    "/var/www/calliotel/backend/.env.local",
+    "/var/www/calliotel/backend/.env",
+    "/var/www/calliotel/.env",
+)
 
 
 def _now_iso() -> str:
@@ -269,3 +276,51 @@ def poll_seconds() -> int:
         return max(5, int(os.environ.get("TELEGRAM_ACTIVITY_POLL_SECS") or DEFAULT_POLL_SECS))
     except Exception:
         return DEFAULT_POLL_SECS
+
+
+def _clean_env(value: str | None) -> str:
+    return (value or "").strip().strip('"').strip("'")
+
+
+def valid_mongo_db_name(name: str | None) -> bool:
+    text = _clean_env(name)
+    return bool(text) and not any(ch in text for ch in _INVALID_DB_CHARS)
+
+
+def mongo_db_name_from_url(url: str | None) -> str:
+    raw = _clean_env(url)
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    path = (parsed.path or "").lstrip("/")
+    return path.split("/")[0].split("?")[0].strip()
+
+
+def load_watch_env() -> None:
+    """Load production .env files, overriding systemd's unexpanded values."""
+    try:
+        from dotenv import load_dotenv
+    except Exception:
+        return
+    for path in _ENV_FILES:
+        if os.path.isfile(path):
+            load_dotenv(path, override=True)
+
+
+def resolve_mongo_settings() -> tuple[str, str]:
+    """Return (mongo_url, db_name). Never use a DB name containing '$'."""
+    url = _clean_env(
+        os.environ.get("MONGO_URL")
+        or os.environ.get("MONGODB_URI")
+        or os.environ.get("DATABASE_URL")
+    )
+    for key in ("DB_NAME", "MONGO_DB", "DATABASE_NAME", "MONGO_DATABASE"):
+        candidate = _clean_env(os.environ.get(key))
+        if valid_mongo_db_name(candidate):
+            if not url:
+                raise RuntimeError("MONGO_URL is missing")
+            return url, candidate
+    from_url = mongo_db_name_from_url(url)
+    if valid_mongo_db_name(from_url):
+        return url, from_url
+    raise RuntimeError("Mongo database name is missing or invalid")

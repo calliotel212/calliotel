@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -15,7 +16,10 @@ from services.telegram_activity_watch import (
     format_number_buy,
     format_otp,
     format_sms,
+    mongo_db_name_from_url,
     poll_once,
+    resolve_mongo_settings,
+    valid_mongo_db_name,
 )
 from services import telegram_admin_alerts as alerts
 
@@ -183,3 +187,21 @@ def test_alert_helper_reads_admin_chat_ids(monkeypatch):
     monkeypatch.setenv("TELEGRAM_ADMIN_CHAT_IDS", "111, 222;333")
     assert alerts.configured() is True
     assert alerts.admin_chat_ids() == ["111", "222", "333"]
+
+
+def test_mongo_db_name_rejects_dollar_and_falls_back_to_url(monkeypatch):
+    monkeypatch.setenv("MONGO_URL", "mongodb+srv://user:p$ass@cluster.mongodb.net/calliotel?retryWrites=true")
+    monkeypatch.setenv("DB_NAME", "$DB_NAME")
+    assert valid_mongo_db_name("$DB_NAME") is False
+    assert mongo_db_name_from_url(os.environ["MONGO_URL"]) == "calliotel"
+    url, name = resolve_mongo_settings()
+    assert name == "calliotel"
+    assert "p$ass" in url
+
+
+def test_mongo_db_name_keeps_plain_db_name(monkeypatch):
+    monkeypatch.setenv("MONGO_URL", "mongodb://localhost:27017")
+    monkeypatch.setenv("DB_NAME", "calliotel")
+    url, name = resolve_mongo_settings()
+    assert url == "mongodb://localhost:27017"
+    assert name == "calliotel"

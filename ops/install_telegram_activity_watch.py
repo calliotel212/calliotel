@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 APPLY = "--apply" in sys.argv
@@ -37,8 +38,6 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/var/www/calliotel/backend
-EnvironmentFile=-/var/www/calliotel/.env
-EnvironmentFile=-/var/www/calliotel/backend/.env
 ExecStart=/var/www/calliotel/venv/bin/python /var/www/calliotel/backend/scripts/telegram_activity_watch.py
 Restart=always
 RestartSec=5
@@ -84,7 +83,12 @@ def main() -> int:
         dest = BACKEND / rel
         src = _src(rel)
         if dest.exists() and not overwrite:
-            print(f"KEEP  {dest} (already present — not overwritten)")
+            existing = dest.read_text(errors="replace") if dest.is_file() else ""
+            if "def notify_admins" in existing and "def configured" in existing:
+                print(f"KEEP  {dest} (already present — not overwritten)")
+                continue
+            print(f"UPDATE  {src} -> {dest} (existing helper cannot send watcher alerts)")
+            planned.append((src, dest))
             continue
         action = "UPDATE" if dest.exists() else "COPY"
         print(f"{action}  {src} -> {dest}")
@@ -103,10 +107,24 @@ def main() -> int:
         shutil.copy2(src, dest, follow_symlinks=False)
         print(f"wrote {dest}")
 
+    check = subprocess.run(
+        [
+            "/var/www/calliotel/venv/bin/python",
+            str(BACKEND / "scripts" / "telegram_activity_watch.py"),
+            "--check",
+        ],
+        cwd=str(BACKEND),
+        check=False,
+    )
+    if check.returncode != 0:
+        print("FAIL  watcher could not connect to Mongo or Telegram config")
+        return 1
+
     UNIT_PATH.write_text(UNIT)
     subprocess.check_call(["systemctl", "daemon-reload"])
     subprocess.check_call(["systemctl", "enable", "--now", "calliotel-telegram-watch.service"])
     subprocess.check_call(["systemctl", "restart", "calliotel-telegram-watch.service"])
+    time.sleep(4)
     status = subprocess.check_output(
         ["systemctl", "is-active", "calliotel-telegram-watch.service"],
         text=True,
@@ -114,6 +132,10 @@ def main() -> int:
     print(f"service: {status}")
     if status != "active":
         print("FAIL  watcher service is not active")
+        subprocess.run(
+            ["journalctl", "-u", "calliotel-telegram-watch.service", "-n", "30", "--no-pager"],
+            check=False,
+        )
         return 1
     print("OK    watcher installed. Check Telegram for the ON message.")
     return 0
