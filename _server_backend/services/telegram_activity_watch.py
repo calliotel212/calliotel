@@ -56,13 +56,6 @@ def _email(doc: dict) -> str:
     return _as_text(doc.get("user_email") or doc.get("email") or doc.get("user_id"))
 
 
-def _clip(text: str, n: int = 120) -> str:
-    text = " ".join((text or "").split())
-    if len(text) <= n:
-        return text
-    return text[: n - 1] + "…"
-
-
 def format_signup(doc: dict) -> str:
     return (
         "👤 NEW SIGNUP\n"
@@ -93,13 +86,12 @@ def format_sms(doc: dict) -> str:
     title = "📩 INBOUND SMS" if inbound else "📤 OUTBOUND SMS"
     frm = _as_text(doc.get("from_number") or doc.get("from") or doc.get("src"))
     to = _as_text(doc.get("to_number") or doc.get("to") or doc.get("dst") or doc.get("phone_number"))
-    body = _clip(_as_text(doc.get("text") or doc.get("body") or doc.get("message") or doc.get("sms_text")))
+    # Never forward SMS bodies or OTP codes to Telegram.
     return (
         f"{title}\n"
         f"From: {frm or '?'}\n"
         f"To: {to or '?'}\n"
-        f"User: {_email(doc) or '?'}\n"
-        f"Text: {body or '(empty)'}"
+        f"User: {_email(doc) or '?'}"
     )
 
 
@@ -152,18 +144,15 @@ def format_otp(doc: dict) -> str:
     except Exception:
         paid_s = "?"
     status = _as_text(doc.get("status") or "waiting")
-    code = _as_text(doc.get("sms_code"))
-    lines = [
-        "🔢 OTP ORDER",
-        f"Number: {phone or '?'}",
-        f"Service: {service or '?'}",
-        f"User: {_email(doc) or '?'}",
-        f"Paid: {paid_s}",
-        f"Status: {status}",
-    ]
-    if code:
-        lines.append(f"Code: {code}")
-    return "\n".join(lines)
+    # Status only — never include sms_code / sms_text.
+    return (
+        "🔢 OTP ORDER\n"
+        f"Number: {phone or '?'}\n"
+        f"Service: {service or '?'}\n"
+        f"User: {_email(doc) or '?'}\n"
+        f"Paid: {paid_s}\n"
+        f"Status: {status}"
+    )
 
 
 STREAMS: list[dict[str, Any]] = [

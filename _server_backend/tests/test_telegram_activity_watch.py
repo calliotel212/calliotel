@@ -13,6 +13,7 @@ from local_memory_db import MemoryDB
 from services.telegram_activity_watch import (
     format_call,
     format_number_buy,
+    format_otp,
     format_sms,
     poll_once,
 )
@@ -86,7 +87,9 @@ def test_formatters_include_buy_sms_call_details():
         "user_email": "a@b.com",
     })
     assert "INBOUND SMS" in sms
-    assert "123456" in sms
+    assert "+15551111" in sms
+    assert "123456" not in sms
+    assert "Your code" not in sms
 
     call = format_call({
         "direction": "outbound",
@@ -99,6 +102,20 @@ def test_formatters_include_buy_sms_call_details():
     })
     assert "OUTBOUND CALL" in call
     assert "42s" in call
+
+    otp = format_otp({
+        "phone_number": "+13375550100",
+        "service_name": "WhatsApp",
+        "price_paid": 1.2,
+        "status": "got_sms",
+        "sms_code": "654321",
+        "sms_text": "Your WhatsApp code is 654321",
+        "user_email": "a@b.com",
+    })
+    assert "OTP ORDER" in otp
+    assert "got_sms" in otp
+    assert "654321" not in otp
+    assert "WhatsApp code" not in otp
 
 
 def test_first_poll_primes_without_flooding_then_alerts_new_activity():
