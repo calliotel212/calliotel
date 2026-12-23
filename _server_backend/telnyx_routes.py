@@ -141,10 +141,16 @@ def _duration_total(provider_cost: float, months: int) -> tuple:
 
 _BALANCE_GATE_CACHE: dict = {"value": None, "ts": 0.0}
 _BALANCE_GATE_TTL = 60.0
-_TELNYX_OPERATIONAL_FLOOR = float(os.environ.get("TELNYX_OPERATIONAL_FLOOR_USD", "5.0"))
+# Telnyx balance gate is OFF by default now (floor 0): a low/zero Telnyx balance
+# no longer hides number search. Set TELNYX_OPERATIONAL_FLOOR_USD > 0 to re-enable.
+_TELNYX_OPERATIONAL_FLOOR = float(os.environ.get("TELNYX_OPERATIONAL_FLOOR_USD", "0"))
 
 
 async def _telnyx_is_operational() -> bool:
+    # Floor <= 0 disables the balance gate entirely and skips the Telnyx balance
+    # call, so number browsing no longer depends on the Telnyx balance.
+    if _TELNYX_OPERATIONAL_FLOOR <= 0:
+        return True
     import time
     now = time.time()
     if _BALANCE_GATE_CACHE["value"] is not None and (now - _BALANCE_GATE_CACHE["ts"]) < _BALANCE_GATE_TTL:
