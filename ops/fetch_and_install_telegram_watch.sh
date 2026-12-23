@@ -3,24 +3,45 @@
 # Safe: does not replace DIDWW routes and does not restart calliotel-api.
 #
 # Dry run:
-#   bash /tmp/fetch_and_install_telegram_watch.sh
+#   curl -fsSL <this-script-url> | bash
 # Apply:
-#   bash /tmp/fetch_and_install_telegram_watch.sh --apply
+#   curl -fsSL <this-script-url> | bash -s -- --apply
 set -euo pipefail
+
+umask 077
 
 BRANCH="${CALLIOTEL_WATCH_BRANCH:-cursor/telegram-activity-alerts-f7f0}"
 BASE="https://raw.githubusercontent.com/calliotel212/calliotel/${BRANCH}"
-DEST="/tmp/calliotel-telegram-watch"
 APPLY_FLAG="${1:-}"
 
-mkdir -p "$DEST/services" "$DEST/scripts" "$DEST/ops"
+DEST="$(mktemp -d /tmp/calliotel-telegram-watch.XXXXXX)"
+chmod 700 "$DEST"
+cleanup() { rm -rf "$DEST"; }
+trap cleanup EXIT
 
-curl -fsSL "$BASE/_server_backend/services/telegram_admin_alerts.py" -o "$DEST/services/telegram_admin_alerts.py"
-curl -fsSL "$BASE/_server_backend/services/telegram_activity_watch.py" -o "$DEST/services/telegram_activity_watch.py"
-curl -fsSL "$BASE/_server_backend/scripts/telegram_activity_watch.py" -o "$DEST/scripts/telegram_activity_watch.py"
-curl -fsSL "$BASE/ops/install_telegram_activity_watch.py" -o "$DEST/ops/install_telegram_activity_watch.py"
+mkdir -p "$DEST/_server_backend/services" "$DEST/_server_backend/scripts" "$DEST/ops"
 
-# Let the installer find the downloaded files.
+curl -fsSL "$BASE/_server_backend/services/telegram_admin_alerts.py" \
+  -o "$DEST/_server_backend/services/telegram_admin_alerts.py"
+curl -fsSL "$BASE/_server_backend/services/telegram_activity_watch.py" \
+  -o "$DEST/_server_backend/services/telegram_activity_watch.py"
+curl -fsSL "$BASE/_server_backend/scripts/telegram_activity_watch.py" \
+  -o "$DEST/_server_backend/scripts/telegram_activity_watch.py"
+curl -fsSL "$BASE/ops/install_telegram_activity_watch.py" \
+  -o "$DEST/ops/install_telegram_activity_watch.py"
+
+# Refuse anything that is not a regular downloaded file.
+for f in \
+  "$DEST/_server_backend/services/telegram_admin_alerts.py" \
+  "$DEST/_server_backend/services/telegram_activity_watch.py" \
+  "$DEST/_server_backend/scripts/telegram_activity_watch.py" \
+  "$DEST/ops/install_telegram_activity_watch.py"
+do
+  if [[ ! -f "$f" || -L "$f" ]]; then
+    echo "FAIL  download is missing or not a regular file: $f" >&2
+    exit 1
+  fi
+done
+
 export CALLIOTEL_BACKEND="${CALLIOTEL_BACKEND:-/var/www/calliotel/backend}"
-cd "$DEST"
 /var/www/calliotel/venv/bin/python "$DEST/ops/install_telegram_activity_watch.py" $APPLY_FLAG

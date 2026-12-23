@@ -9,8 +9,8 @@ It only:
 
 Dry run by default. Pass --apply to write.
 
-  /var/www/calliotel/venv/bin/python /tmp/install_telegram_activity_watch.py
-  /var/www/calliotel/venv/bin/python /tmp/install_telegram_activity_watch.py --apply
+  /var/www/calliotel/venv/bin/python ops/install_telegram_activity_watch.py
+  /var/www/calliotel/venv/bin/python ops/install_telegram_activity_watch.py --apply
 """
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ from pathlib import Path
 
 APPLY = "--apply" in sys.argv
 BACKEND = Path(os.environ.get("CALLIOTEL_BACKEND", "/var/www/calliotel/backend"))
-SRC_ROOT = Path(__file__).resolve().parents[1] / "_server_backend"
 UNIT_PATH = Path("/etc/systemd/system/calliotel-telegram-watch.service")
 
 FILES = [
@@ -43,23 +42,31 @@ EnvironmentFile=-/var/www/calliotel/backend/.env
 ExecStart=/var/www/calliotel/venv/bin/python /var/www/calliotel/backend/scripts/telegram_activity_watch.py
 Restart=always
 RestartSec=5
+PrivateTmp=true
+NoNewPrivileges=true
 
 [Install]
 WantedBy=multi-user.target
 """
 
 
+def _is_regular_file(path: Path) -> bool:
+    try:
+        return path.is_file() and not path.is_symlink()
+    except OSError:
+        return False
+
+
 def _src(rel: str) -> Path:
+    """Resolve a source file next to this installer. Never search /tmp."""
     here = Path(__file__).resolve().parent
     candidates = [
-        SRC_ROOT / rel,
-        here / rel,
-        here.parent / rel,
-        Path("/tmp/calliotel-telegram-watch") / rel,
+        here.parent / "_server_backend" / rel,  # git checkout
+        here.parent / rel,  # fetch layout: DEST/services and DEST/scripts
     ]
-    for p in candidates:
-        if p.exists():
-            return p
+    for path in candidates:
+        if _is_regular_file(path):
+            return path
     raise FileNotFoundError(rel)
 
 
@@ -89,8 +96,11 @@ def main() -> int:
         return 0
 
     for src, dest in planned:
+        if not _is_regular_file(src):
+            print(f"FAIL  refusing to copy non-regular source: {src}")
+            return 1
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dest)
+        shutil.copy2(src, dest, follow_symlinks=False)
         print(f"wrote {dest}")
 
     UNIT_PATH.write_text(UNIT)
